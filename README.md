@@ -311,6 +311,32 @@ GUI instead of with `experiment_setup` get cohere's own default configs; check `
 Only `beamline_preprocess` and `beamline_postprocess` use this module. Reconstruction settings
 (`config_rec`), cropping (`config_prep`) and binning (`config_data`) work as for any cohere beamline.
 
+### Step 5: look at the results
+
+After `beamline_postprocess` the experiment folder holds:
+
+| File | Content |
+|---|---|
+| `results_phasing/image.npy`, `support.npy`, `metrics.txt` | the reconstruction in array coordinates and its error (`chi`); with several reconstructions one subfolder each (`0/`, `1/`, ...) |
+| `results_viz/direct_space_images_AmpPhase.vts` | the crystal's amplitude and phase on lab axes in nm (with several reconstructions in `results_viz/0/`, ...) |
+| `results_viz/KiKfQ.vtu` | incident and scattered wave vectors and Q |
+| `preprocessed_data/preprocess.xlsx` | position of the intensity maximum and its q-vector (d-spacing) |
+
+**Overview figure**: data at the peak frame, counts per frame vs energy, the reconstructed amplitude in three planes
+and the phase, one row per experiment (details in [section 5](#overview-figure-of-several-experiments)):
+
+```bash
+python -m cohere_beamlines.aps_34ide.plot_scans ~/cohere_work/AuSTO1_279754 ~/cohere_work/AuSTO1_279781 -o overview.png
+```
+
+**3D view**: open `results_viz/direct_space_images_AmpPhase.vts` in [ParaView](https://www.paraview.org) (e.g.
+contour of `imAmp`, coloured by `imPh`). On a cluster, use a remote desktop (on BYU ORC: an Open OnDemand interactive
+desktop) or copy the results to your computer, for example:
+
+```bash
+rsync -av byu-orc:cohere_work/AuSTO1_279781/results_viz/ ~/AuSTO1_279781_results_viz/
+```
+
 ### Tips for 34-ID-E data
 
 Found by reconstructing scans 279754, 279777 and 279781 (one Au crystal on SrTiO3, 61 frames of 5 s, the bottom-right
