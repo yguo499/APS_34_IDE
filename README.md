@@ -58,49 +58,119 @@ detector must stay fixed.
 
 ## 2. Installation
 
-Requirements: Python ≥ 3.11, [cohere_core](https://github.com/AdvancedPhotonSource/cohere),
-[cohere-ui](https://github.com/AdvancedPhotonSource/cohere-ui),
-[cohere_beamlines](https://github.com/AdvancedPhotonSource/cohere_beamlines), and `h5py`
-(`hdf5plugin` is optional; it is only needed if the frame files are compressed).
+`aps_34ide` is one folder inside the cohere_beamlines package; this repository
+([yguo499/APS_34_IDE](https://github.com/yguo499/APS_34_IDE)) is that folder. A working setup has four pieces,
+all installed from source:
 
-`aps_34ide` lives inside the cohere_beamlines package, and this repository
-([yguo499/APS_34_IDE](https://github.com/yguo499/APS_34_IDE)) is that one folder. Clone cohere_beamlines, clone this
-repository **into it as the folder `aps_34ide`** (cohere finds the module by that name), and install cohere_beamlines
-in *editable* mode so the module and its `configuration/` templates are used straight from the source tree:
+| Piece | Repository | Tested commit |
+|---|---|---|
+| cohere_core (phase retrieval) | [AdvancedPhotonSource/cohere](https://github.com/AdvancedPhotonSource/cohere) | `cb93001` |
+| cohere-ui (scripts, GUI, default configs) | [AdvancedPhotonSource/cohere-ui](https://github.com/AdvancedPhotonSource/cohere-ui) | `5fe3fb5` |
+| cohere_beamlines (beamline modules) | [AdvancedPhotonSource/cohere_beamlines](https://github.com/AdvancedPhotonSource/cohere_beamlines) | `7bc0313` |
+| aps_34ide (this module) | [yguo499/APS_34_IDE](https://github.com/yguo499/APS_34_IDE) | `main` |
+
+Requirements: Python ≥ 3.11, git, conda (or another way to make a Python environment). For GPU reconstruction an
+NVIDIA GPU with CUDA 12; without one, cohere runs on the CPU with numpy (much slower).
+
+### Step 1: create a Python environment
 
 ```bash
-git clone https://github.com/AdvancedPhotonSource/cohere_beamlines.git
+conda create -n cohere python=3.11 pip
 ```
+
+```bash
+conda activate cohere
+```
+
+### Step 2: get the code
+
+Make a folder for the sources and clone the three cohere repositories at the tested commits:
+
+```bash
+mkdir cohere_src && cd cohere_src
+```
+
+```bash
+git clone https://github.com/AdvancedPhotonSource/cohere.git && git -C cohere checkout cb93001
+```
+
+```bash
+git clone https://github.com/AdvancedPhotonSource/cohere-ui.git && git -C cohere-ui checkout 5fe3fb5
+```
+
+```bash
+git clone https://github.com/AdvancedPhotonSource/cohere_beamlines.git && git -C cohere_beamlines checkout 7bc0313
+```
+
+Then clone this repository **into cohere_beamlines as the folder `aps_34ide`** (cohere finds the module by that name):
 
 ```bash
 git clone https://github.com/yguo499/APS_34_IDE.git cohere_beamlines/src/cohere_beamlines/aps_34ide
 ```
 
-```bash
-pip install -e cohere_beamlines h5py
-```
+### Step 3: install
 
-`aps_34ide` was written and tested against cohere_beamlines commit `7bc0313` (with cohere-ui `5fe3fb5` and
-cohere_core `cb93001`). To use exactly that version, run `git -C cohere_beamlines checkout 7bc0313` before installing.
-
-To update `aps_34ide` later (no reinstall needed with an editable install):
+Install the three packages in *editable* mode (`-e`), so they run straight from these folders. This matters:
+`experiment_setup` reads its templates from `aps_34ide/configuration/` and cohere-ui's default configs from
+`cohere-ui/cohere-defaults/`, and updates are just a `git pull`.
 
 ```bash
-git -C cohere_beamlines/src/cohere_beamlines/aps_34ide pull
+pip install -e cohere -e cohere-ui -e cohere_beamlines
 ```
 
-Install cohere_core and cohere-ui as described in their own documentation (for GPU reconstruction also the
-matching `cupy`).
+```bash
+pip install h5py hdf5plugin
+```
 
-Check the installation:
+For GPU reconstruction (CUDA 12):
+
+```bash
+pip install cupy-cuda12x
+```
+
+### Step 4: check the installation
 
 ```bash
 python -c "import cohere_beamlines.aps_34ide.instrument as i; print(i.Instrument_aps_34ide)"
 ```
 
-Optional: to get a short `aps_34ide_setup` command like the one 34-ID-C has, add this line to the
-`[project.scripts]` section of `cohere_beamlines/pyproject.toml` and reinstall:
+```bash
+python -m cohere_beamlines.aps_34ide.experiment_setup -h
+```
+
+The help text should show a section "reconstruction choices (config_rec), required". For a GPU setup, this should
+print the number of GPUs (at least 1):
+
+```bash
+python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount())"
+```
+
+### Updating
+
+To get a newer `aps_34ide` (no reinstall needed with an editable install):
+
+```bash
+git -C cohere_beamlines/src/cohere_beamlines/aps_34ide pull
+```
+
+### Optional: a short setup command
+
+To type `aps_34ide_setup` instead of `python -m cohere_beamlines.aps_34ide.experiment_setup`, add this line to the
+`[project.scripts]` section of `cohere_beamlines/pyproject.toml` and run Step 3's first command again:
 `aps_34ide_setup = "cohere_beamlines.aps_34ide.experiment_setup:main"`.
+
+### Example: BYU Office of Research Computing (ORC)
+
+On the ORC cluster, load conda from the module system before Step 1, and run it again (followed by
+`conda activate cohere`) in every new login or job:
+
+```bash
+module load miniforge3/25.3.1-0
+```
+
+This setup was tested there with Python 3.11.18, numpy 2.4.6, xrayutilities 1.8.0, h5py 3.16.0 and cupy for
+CUDA 12. Run reconstructions on a GPU node through Slurm (an interactive `salloc` or an `sbatch` job requesting a
+GPU with your group's account); the login node is fine for creating experiments and editing configs.
 
 ---
 
