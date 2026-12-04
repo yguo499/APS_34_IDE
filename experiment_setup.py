@@ -9,11 +9,11 @@ Workflow (entry point that can be added to pyproject [project.scripts]:
        python -m cohere_beamlines.aps_34ide.experiment_setup --init_settings SETTINGS_DIR --data_dir DATA_DIR
               [--detector NAME] [--darkfield FILE] [--det_R RX RY RZ] [--det_P PX PY PZ]
 
-   It holds config_instr, config_rec, config_disp, config_prep and config_data. The reconstruction choices in
-   config_rec (processing, device, reconstructions, algorithm_sequence) are written as "CHOOSE: ..." placeholders:
-   they must be edited before any experiment can be created.
+   It holds config_instr, config_rec, config_disp, config_prep and config_data, with working values: the
+   reconstruction choices in config_rec are processing "auto", device [0], 1 reconstruction and cohere's default
+   algorithm sequence.
 
-2. Edit the files in SETTINGS_DIR.
+2. Optionally edit the files in SETTINGS_DIR.
 
 3. For each scan, create an experiment:
 
@@ -42,14 +42,14 @@ SCAN_DIR_RE = re.compile(r'^(?P<sample>.*)_(?P<scan>\d+)$')
 
 SETTINGS_FILES = ('config_instr', 'config_rec', 'config_disp', 'config_prep', 'config_data')
 REQUIRED_SETTINGS_FILES = ('config_instr', 'config_rec', 'config_disp')
-PLACEHOLDER = 'CHOOSE'
 PROCESSING_CHOICES = ('cp', 'torch', 'np', 'auto')
 ALGORITHMS = ('ER', 'HIO', 'RAAR', 'SF')
-REC_PLACEHOLDERS = {
-    'processing': '"CHOOSE: cp (GPU, cupy), torch (GPU, torch), np (CPU, numpy) or auto"',
-    'device': '"CHOOSE: GPU ids as a list, e.g. [0] or [0, 1], or \'all\'; delete this line for np"',
-    'reconstructions': '"CHOOSE: number of reconstructions, e.g. 1 or 5"',
-    'algorithm_sequence': '"CHOOSE: iteration sequence, e.g. 3*(20*ER+180*HIO)+20*ER"',
+# values written into config_rec by --init_settings; users change them in the settings folder if they want
+REC_DEFAULTS = {
+    'processing': '"auto"',                                  # cupy (GPU) if available, then torch, then numpy (CPU)
+    'device': '[0]',                                         # first GPU (in a Slurm GPU job: the allocated one)
+    'reconstructions': '1',
+    'algorithm_sequence': '"3*(20*ER+180*HIO)+20*ER"',       # cohere's default, 620 iterations
 }
 
 
@@ -109,17 +109,12 @@ def read_config(path):
     return ut.read_config(path)
 
 
-def is_placeholder(value):
-    return isinstance(value, str) and value.strip().startswith(PLACEHOLDER)
-
-
 # ----------------------------------------------------------------------------------------------- settings folder
 
 def init_settings(settings_dir, data_dir, detector=DEFAULT_DETECTOR, darkfield=None, overrides=None):
     """
-    Creates a settings folder with config_instr, config_rec, config_disp, config_prep and config_data.
-    The reconstruction choices in config_rec are written as "CHOOSE: ..." placeholders that the user must edit.
-    An existing, non-empty folder is not touched.
+    Creates a settings folder with config_instr, config_rec, config_disp, config_prep and config_data, with working
+    values (the reconstruction choices in config_rec from REC_DEFAULTS). An existing, non-empty folder is not touched.
     """
     settings_dir = os.path.abspath(os.path.expanduser(settings_dir))
     data_dir = os.path.abspath(os.path.expanduser(data_dir)).replace(os.sep, '/')
@@ -147,10 +142,10 @@ def init_settings(settings_dir, data_dir, detector=DEFAULT_DETECTOR, darkfield=N
     with open(os.path.join(settings_dir, 'config_instr'), 'w') as f:
         f.write(instr)
 
-    # config_rec: the choices the user must make become placeholders
+    # config_rec: working values for the main reconstruction choices
     with open(os.path.join(templ, 'config_rec'), 'r') as f:
         rec = f.read()
-    for key, value in REC_PLACEHOLDERS.items():
+    for key, value in REC_DEFAULTS.items():
         rec = set_param(rec, key, value)
     with open(os.path.join(settings_dir, 'config_rec'), 'w') as f:
         f.write(rec)
@@ -196,10 +191,9 @@ def check_settings(settings_dir):
         problems.append(f'config_rec: processing must be one of {PROCESSING_CHOICES}, got {processing!r}')
     device = rec.get('device', None)
     if processing == 'np':
-        if is_placeholder(device):
-            problems.append('config_rec: delete or comment out the device line (not used with processing "np")')
+        pass                                                 # numpy runs on the CPU; device is not used
     else:
-        if device is None or is_placeholder(device):
+        if device is None:
             problems.append('config_rec: device must be set, e.g. [0] or "all" (delete the line only for processing "np")')
         elif device != 'all' and not (isinstance(device, (list, dict)) and len(device) > 0):
             problems.append(f'config_rec: device must be a list of GPU ids or "all", got {device!r}')
@@ -207,7 +201,7 @@ def check_settings(settings_dir):
     if not isinstance(reconstructions, int) or isinstance(reconstructions, bool) or reconstructions < 1:
         problems.append(f'config_rec: reconstructions must be a positive integer, got {reconstructions!r}')
     algorithm = rec.get('algorithm_sequence', None)
-    if not isinstance(algorithm, str) or is_placeholder(algorithm) or not any(a in algorithm for a in ALGORITHMS):
+    if not isinstance(algorithm, str) or not any(a in algorithm for a in ALGORITHMS):
         problems.append(f'config_rec: algorithm_sequence must be a cohere sequence such as '
                         f'"3*(20*ER+180*HIO)+20*ER", got {algorithm!r}')
 
@@ -312,13 +306,18 @@ def create_experiment(working_dir, settings_dir, scan=None, experiment_id=None, 
     with open(os.path.join(confdir, 'config_disp'), 'w') as f:
         f.write(disp)
 
+    rec = read_config(os.path.join(confdir, 'config_rec'))
+    n = rec.get('reconstructions')
+    device = '' if rec.get('processing') == 'np' else f", device {rec.get('device')}"
+    print(f"config_rec: processing {rec.get('processing')}{device}, {n} reconstruction{'s' if n != 1 else ''}, "
+          f"algorithm {rec.get('algorithm_sequence')}")
     return experiment_dir
 
 
 def main():
     parser = argparse.ArgumentParser(
         description='create cohere experiments for APS 34-ID-E data from a settings folder',
-        epilog='1) once: --init_settings SETTINGS_DIR --data_dir DATA_DIR;  2) edit the files in SETTINGS_DIR;  '
+        epilog='1) once: --init_settings SETTINGS_DIR --data_dir DATA_DIR;  2) optionally edit the files in SETTINGS_DIR;  '
                '3) per scan: WORKING_DIR --settings SETTINGS_DIR --scan SCAN')
     parser.add_argument("working_dir", nargs='?', help="directory where the experiment is created")
 
@@ -354,9 +353,10 @@ def main():
         except ValueError as e:
             parser.error(str(e))
         print(f'settings folder created: {settings_dir} ({", ".join(created)})')
-        print('next: edit config_rec (replace the CHOOSE placeholders) and check the other files, then create an '
-              'experiment with:\n  python -m cohere_beamlines.aps_34ide.experiment_setup WORKING_DIR --settings '
-              f'{settings_dir} --scan SCAN')
+        print('config_rec: processing "auto", device [0], 1 reconstruction, algorithm 3*(20*ER+180*HIO)+20*ER '
+              '(edit the settings files to change them)')
+        print('next: create an experiment with:\n  python -m cohere_beamlines.aps_34ide.experiment_setup WORKING_DIR '
+              f'--settings {settings_dir} --scan SCAN')
         return
 
     if args.settings is None or args.working_dir is None:

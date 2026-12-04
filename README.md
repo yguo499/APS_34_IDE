@@ -202,39 +202,41 @@ python -m cohere_beamlines.aps_34ide.experiment_setup --init_settings ~/cohere_s
 This writes the five files from this package's templates and cohere's defaults:
 * `config_instr`: `data_dir` filled in, detector `34ideEiger2`, and the detector calibration `det_R`, `det_P` from the
   template (or give `--det_R RX RY RZ --det_P PX PY PZ`; `--darkfield FILE` for an optional bad-pixel frame);
-* `config_rec`: the four reconstruction choices are written as `"CHOOSE: ..."` placeholders (Step 2);
+* `config_rec`: cohere's defaults, with the main reconstruction choices set to working values: `processing = "auto"`,
+  `device = [0]`, `reconstructions = 1`, `algorithm_sequence = "3*(20*ER+180*HIO)+20*ER"` (change them in Step 2);
 * `config_disp`: cohere's defaults; `results_dir` is set for each experiment automatically;
 * `config_prep`, `config_data`: cohere-ui's defaults (copied when cohere-ui is installed from source; otherwise copy
   them from `cohere-ui/cohere-defaults`).
 
 An existing, non-empty settings folder is never overwritten.
 
-### Step 2: edit the settings (once, in any text editor)
+### Step 2: adjust the settings (optional, in any text editor)
+
+The settings folder works as created. Change what you need for your data:
 
 | File | What to set |
 |---|---|
-| `config_rec` | **required**: replace the four `CHOOSE` placeholders, see the table below. Optional: support, twin, genetic algorithm, ... ([section 4](#confconfig_rec-reconstruction-read-by-cohere_reconstruction)) |
+| `config_rec` | the main reconstruction choices, see the table below. Also: support, twin, genetic algorithm, ... ([section 4](#confconfig_rec-reconstruction-read-by-cohere_reconstruction)) |
 | `config_instr` | check that `det_R` and `det_P` are this beamtime's calibration ([section 6](#6-the-detector-calibration-det_r-det_p)) |
 | `config_prep` | recommended: `max_crop = [200, 200]` (crop around the peak), `min_frames = 61` (skip aborted scans), `exclude_scans` |
 | `config_disp` | optional: `Bragg_displacement = "Q"`, `compute_strain = True`, `unwrap = True` for displacement and strain |
 | `config_data` | optional: cohere's data cleaning (intensity threshold, binning, alien removal, ...) |
 
-The required reconstruction choices in `config_rec`:
+The main reconstruction choices in `config_rec` (value written by `--init_settings` in brackets):
 
 | Key | Choices |
 |---|---|
-| `processing` | `"cp"` (GPU with cupy), `"torch"` (GPU with torch), `"np"` (CPU with numpy, slow), `"auto"` (best available: cupy, then torch, then numpy) |
-| `device` | GPU ids, e.g. `[0]` or `[0, 1]`, or `"all"`. With `"np"` delete or comment out the line |
-| `reconstructions` | number of independent reconstructions from random starts, e.g. `1` to test, `5`-`20` to compare or average |
-| `algorithm_sequence` | iteration sequence: `*` repeats, `+` appends; `ER`, `HIO`, `RAAR`, `SF` (and `ERpc`, `HIOpc` with partial coherence). cohere's default is `"3*(20*ER+180*HIO)+20*ER"` (620 iterations) |
+| `processing` (`"auto"`) | `"cp"` (GPU with cupy), `"torch"` (GPU with torch), `"np"` (CPU with numpy, slow), `"auto"` (best available: cupy, then torch, then numpy) |
+| `device` (`[0]`) | GPU ids, e.g. `[0]` or `[0, 1]`, or `"all"`; in a Slurm GPU job `[0]` is the GPU you were given. Not used with `"np"` |
+| `reconstructions` (`1`) | number of independent reconstructions from random starts, e.g. `1` to test, `5`-`20` to compare or average |
+| `algorithm_sequence` (`"3*(20*ER+180*HIO)+20*ER"`) | iteration sequence: `*` repeats, `+` appends; `ER`, `HIO`, `RAAR`, `SF` (and `ERpc`, `HIOpc` with partial coherence). The written value is cohere's default (620 iterations) |
 
-For example:
+For example, to force the GPU and run five reconstructions:
 
 ```
 processing = "cp"
 device = [0]
 reconstructions = 5
-algorithm_sequence = "3*(20*ER+180*HIO)+20*ER"
 ```
 
 ### Step 3: create the experiments
@@ -245,8 +247,9 @@ For one scan:
 python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work --settings ~/cohere_src/settings --scan 279781
 ```
 
-The settings are checked first (no placeholders left, valid reconstruction choices, `det_R`/`det_P` present, `data_dir`
-exists); if anything is wrong, nothing is created and the command lists what to fix. Then
+The settings are checked first (valid reconstruction choices, `det_R`/`det_P` present, `data_dir` exists); if anything
+is wrong, nothing is created and the command lists what to fix. The command prints the reconstruction choices the
+experiment uses, e.g. `config_rec: processing auto, device [0], 1 reconstruction, algorithm 3*(20*ER+180*HIO)+20*ER`. Then
 `~/cohere_work/AuSTO1_279781/conf/` is created with a new `config` (scan, `beamline = "aps_34ide"`) and **copies** of
 the settings files, so each experiment keeps exactly the settings it was created with. Changing the settings folder
 later only affects experiments created afterwards; to change one experiment, edit its own `conf/` files. An
@@ -349,15 +352,15 @@ list that mixes integers and decimals.
 Created from this package's template (`configuration/config_rec`, cohere's defaults). Every setting is documented
 inline in the file.
 
-Required (written as `"CHOOSE: ..."` placeholders by `--init_settings`; experiments are only created once they are
-set):
+Main reconstruction choices (value written by `--init_settings` in brackets; experiment creation refuses invalid
+values):
 
 | Key | Meaning |
 |---|---|
-| `processing` | library: `"cp"` (GPU, cupy), `"torch"` (GPU, torch), `"np"` (CPU, numpy), `"auto"` (best available) |
-| `device` | GPU ids, e.g. `[0]`, `[0, 1]`, or `"all"`; delete or comment out for `"np"` |
-| `reconstructions` | number of independent reconstructions, each from its own random start |
-| `algorithm_sequence` | iteration sequence: `*` repeats, `+` appends, brackets group. Algorithms: `ER`, `HIO`, `RAAR`, `SF`; `ERpc`, `HIOpc` use partial coherence (needs the `pc_*` settings) |
+| `processing` (`"auto"`) | library: `"cp"` (GPU, cupy), `"torch"` (GPU, torch), `"np"` (CPU, numpy), `"auto"` (best available) |
+| `device` (`[0]`) | GPU ids, e.g. `[0]`, `[0, 1]`, or `"all"`; not used with `"np"` |
+| `reconstructions` (`1`) | number of independent reconstructions, each from its own random start |
+| `algorithm_sequence` (`"3*(20*ER+180*HIO)+20*ER"`) | iteration sequence: `*` repeats, `+` appends, brackets group. Algorithms: `ER`, `HIO`, `RAAR`, `SF`; `ERpc`, `HIOpc` use partial coherence (needs the `pc_*` settings) |
 
 Other settings you are most likely to edit (template value in brackets):
 
@@ -515,7 +518,7 @@ Messages printed without stopping:
 | `beam_tabs.py` | the Qt GUI Instrument tab, built from `instr_schema.py` |
 | `experiment_setup.py` | creates the settings folder and the experiments (section 3) |
 | `configuration/config_instr` | template for `conf/config_instr` |
-| `configuration/config_rec`, `configuration/config_disp` | templates for `config_rec` and `config_disp` (cohere's defaults; `--init_settings` turns the required `config_rec` choices into placeholders) |
+| `configuration/config_rec`, `configuration/config_disp` | templates for `config_rec` and `config_disp` (cohere's defaults; `--init_settings` sets the main `config_rec` choices to working values) |
 
 Order in which cohere uses it:
 
