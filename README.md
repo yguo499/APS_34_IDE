@@ -464,6 +464,21 @@ Array axes: axis 0 = detector x (columns), axis 1 = detector y (rows), axis 2 = 
 transposed from the `.h5` storage so that saved images look like the detector image in ImageJ, as for the other
 cohere beamlines.
 
+### Overview figure of several experiments
+
+`plot_scans` makes one figure with a row per experiment: the data at the peak frame (log), the counts per frame
+against energy (keV, from the `.h5` files), the reconstructed amplitude in the y-E, x-E and x-y planes, and the phase
+(mean removed) in the x-y plane. Slices go through the centre of the support, in array (pixel, frame) coordinates;
+with several reconstructions the one with the lowest chi is shown. The title lists the settings if all experiments
+share them.
+
+```bash
+python -m cohere_beamlines.aps_34ide.plot_scans ~/cohere_work/AuSTO1_279754 ~/cohere_work/AuSTO1_279781 -o overview.png
+```
+
+Options: `-o FILE` (default `overview.png`), `--half_width N` (half width of the reconstruction panels in voxels,
+default 25), `--title TEXT`.
+
 ---
 
 ## 6. The detector calibration (det_R, det_P)
@@ -557,6 +572,7 @@ Messages printed without stopping:
 | `instr_schema.py` | fields of the Instrument tab (both GUIs) and their types |
 | `beam_tabs.py` | the Qt GUI Instrument tab, built from `instr_schema.py` |
 | `experiment_setup.py` | creates the settings folder and the experiments (section 3) |
+| `plot_scans.py` | overview figure of several experiments (section 5) |
 | `configuration/config_instr` | template for `conf/config_instr` |
 | `configuration/config_rec`, `configuration/config_disp` | templates for `config_rec` and `config_disp` (cohere's defaults; `--init_settings` sets the main `config_rec` choices to working values) |
 
