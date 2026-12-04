@@ -122,10 +122,12 @@ pip install -e cohere -e cohere-ui -e cohere_beamlines
 pip install h5py hdf5plugin
 ```
 
-For GPU reconstruction (CUDA 12):
+For GPU reconstruction (CUDA 12), cupy with its CUDA toolkit extra. cupy compiles GPU kernels at run time and needs
+the CUDA headers; without `[ctk]` the reconstruction stops with "Failed to find CUDA headers" unless a system CUDA
+toolkit is set up (keep the quotes):
 
 ```bash
-pip install cupy-cuda12x
+pip install "cupy-cuda12x[ctk]"
 ```
 
 ### Step 4: check the installation
@@ -205,8 +207,12 @@ This writes the five files from this package's templates and cohere's defaults:
 * `config_rec`: cohere's defaults, with the main reconstruction choices set to working values: `processing = "auto"`,
   `device = [0]`, `reconstructions = 1`, `algorithm_sequence = "3*(20*ER+180*HIO)+20*ER"` (change them in Step 2);
 * `config_disp`: cohere's defaults; `results_dir` is set for each experiment automatically;
-* `config_prep`, `config_data`: cohere-ui's defaults (copied when cohere-ui is installed from source; otherwise copy
-  them from `cohere-ui/cohere-defaults`).
+* `config_prep`: cohere-ui's defaults plus `max_crop = [128, 128]` (crop around the Bragg peak);
+* `config_data`: cohere-ui's defaults; the intensity threshold is set for each experiment from that scan's background
+  (Step 3).
+
+(`config_prep` and `config_data` are copied when cohere-ui is installed from source; otherwise copy them from
+`cohere-ui/cohere-defaults`.)
 
 An existing, non-empty settings folder is never overwritten.
 
@@ -218,9 +224,9 @@ The settings folder works as created. Change what you need for your data:
 |---|---|
 | `config_rec` | the main reconstruction choices, see the table below. Also: support, twin, genetic algorithm, ... ([section 4](#confconfig_rec-reconstruction-read-by-cohere_reconstruction)) |
 | `config_instr` | check that `det_R` and `det_P` are this beamtime's calibration ([section 6](#6-the-detector-calibration-det_r-det_p)) |
-| `config_prep` | recommended: `max_crop = [200, 200]` (crop around the peak), `min_frames = 61` (skip aborted scans), `exclude_scans` |
+| `config_prep` | `max_crop = [128, 128]` is set (crop around the peak); also `min_frames = 61` (skip aborted scans), `exclude_scans` |
 | `config_disp` | optional: `Bragg_displacement = "Q"`, `compute_strain = True`, `unwrap = True` for displacement and strain |
-| `config_data` | optional: cohere's data cleaning (intensity threshold, binning, alien removal, ...) |
+| `config_data` | optional: cohere's data cleaning (binning, alien removal, ...). To choose the intensity threshold yourself instead of the per-scan estimate, set `auto_intensity_threshold = False` and `intensity_threshold` |
 
 The main reconstruction choices in `config_rec` (value written by `--init_settings` in brackets):
 
@@ -249,7 +255,9 @@ python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work --settings ~
 
 The settings are checked first (valid reconstruction choices, `det_R`/`det_P` present, `data_dir` exists); if anything
 is wrong, nothing is created and the command lists what to fix. The command prints the reconstruction choices the
-experiment uses, e.g. `config_rec: processing auto, device [0], 1 reconstruction, algorithm 3*(20*ER+180*HIO)+20*ER`. Then
+experiment uses, e.g. `config_rec: processing auto, device [0], 1 reconstruction, algorithm 3*(20*ER+180*HIO)+20*ER`,
+and the intensity threshold it sets from the scan's background, e.g. `config_data: background 11 counts per pixel in
+scan AuSTO1_279781; intensity_threshold set to 27.6` (see [Tips for 34-ID-E data](#tips-for-34-id-e-data)). Then
 `~/cohere_work/AuSTO1_279781/conf/` is created with a new `config` (scan, `beamline = "aps_34ide"`) and **copies** of
 the settings files, so each experiment keeps exactly the settings it was created with. Changing the settings folder
 later only affects experiments created afterwards; to change one experiment, edit its own `conf/` files. An
@@ -303,6 +311,30 @@ GUI instead of with `experiment_setup` get cohere's own default configs; check `
 Only `beamline_preprocess` and `beamline_postprocess` use this module. Reconstruction settings
 (`config_rec`), cropping (`config_prep`) and binning (`config_data`) work as for any cohere beamline.
 
+### Tips for 34-ID-E data
+
+Found by reconstructing scans 279754, 279777 and 279781 (one Au crystal on SrTiO3, 61 frames of 5 s, the bottom-right
+quarter of the detector saved) with 5 random starts per setting on byu-orc:
+
+* **Background and intensity threshold.** The frames have a flat background of about 11 counts per pixel (5 s
+  exposure), probably Ti Kα fluorescence (4.5 keV) from the SrTiO3 substrate passing the Eiger's energy threshold.
+  cohere's auto intensity threshold was tuned for 34-ID-C and gives 2 counts here, so the background stays in the data
+  and the reconstruction smears out along the energy axis. `experiment_setup` therefore sets
+  `intensity_threshold = background + 5·√background` per scan (27.6 for these scans; at least 2). Thresholds of 20-50
+  gave the same crystal. At the beamline, raising the detector's energy threshold above the fluorescence would
+  remove this background at the source.
+* **Crop.** Without `max_crop` cohere reconstructs the whole saved area (540 × 540 × 64 here) and the support grows
+  into the noise. With `max_crop = [128, 128]` (or `[192, 192]`, same result in nm) the crystal is compact. In an
+  energy scan the Bragg peak moves across the detector with energy (about 2 pixels per 10 eV frame here), so do not crop
+  much tighter than the peak's track.
+* **Support.** `shrink_wrap_threshold = 0.1` (the default) worked best; `0.15` and `0.2` cut into the crystal (higher
+  error), and `shrink_wrap_gauss_sigma = 1.5` made the runs less reproducible.
+* **Result.** All three scans give the same crystal, about 90 × 88 × 120 nm (equivalent sphere ≈ 92 nm), χ ≈ 0.024-0.048,
+  with amplitude correlations of about 0.91-0.93 between random starts, and the same stripes inside the crystal in
+  every setting and scan (twin planes are reported for this sample in the beamtime notes).
+* **Genetic algorithm.** With `ga_fast = True` cohere needs an MPI launcher (`mpiexec`); without it the run stops
+  with "MPI launcher not found: mpiexec".
+
 ---
 
 ## 4. Configuration reference
@@ -342,11 +374,18 @@ list that mixes integers and decimals.
 ### `conf/config_prep` (cohere, often useful here)
 | Key | Meaning |
 |---|---|
-| `max_crop = [200, 200]` | keep a box of this size around the brightest pixel. Recommended: a full Eiger frame is 1028 × 1062 pixels |
+| `max_crop = [128, 128]` | keep a box of this size around the brightest pixel (set by `--init_settings`). A full Eiger frame is 1028 × 1062 pixels |
 | `roi` with `roi_format` | keep a fixed box (relative to the saved detector area) |
 | `min_frames = 61` | skip scan folders with fewer `.h5` frames (e.g. aborted scans) |
 | `exclude_scans = [279783]` | skip these scans |
 | `do_RSM = True` | also save a reciprocal-space map (`rsmlab.npy`, `rsmlab.vts`) |
+
+### `conf/config_data` (cohere's standard preprocessing)
+| Key | Meaning |
+|---|---|
+| `auto_intensity_threshold`, `intensity_threshold` | counts at or below the threshold are set to 0. In the settings folder `auto_intensity_threshold = True` (cohere's default) means: `experiment_setup` replaces it in each experiment with `auto_intensity_threshold = False` and `intensity_threshold` = background + 5·√background of that scan. Set `auto_intensity_threshold = False` and a value in the settings to choose it yourself |
+| `binning` (`[1, 1, 1]`) | bin the data in x, y and frames |
+| `alien_alg`, `crop_pad`, `shift`, ... | cohere's alien removal, padding/cropping and centring; documented in the file |
 
 ### `conf/config_rec` (reconstruction, read by `cohere_reconstruction`)
 Created from this package's template (`configuration/config_rec`, cohere's defaults). Every setting is documented
@@ -503,7 +542,8 @@ Messages printed without stopping:
 * The beamline's bad-pixel mask (`mask_eiger_1M_*.npy` / `.tif` in the beamtime's `LaueGo` folder) is not supported
   yet, and it cannot be given as `darkfield_filename` (that option zeroes only pixels with values above 1). Its
   convention (1 = bad or 1 = good) still has to be checked before a mask option is added.
-* Not yet verified in a full cohere run: the Qt GUI tab and an end-to-end reconstruction.
+* Verified in full cohere runs on byu-orc (preprocessing, GPU reconstruction, postprocessing to nm); not yet verified:
+  the Qt GUI tab, and the genetic algorithm (needs MPI).
 
 ---
 

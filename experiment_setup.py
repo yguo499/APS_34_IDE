@@ -31,6 +31,8 @@ Differences from aps_34idc/experiment_setup.py:
 
 import os
 import re
+import glob
+import math
 import argparse
 from shutil import copy
 from pathlib import Path
@@ -51,6 +53,16 @@ REC_DEFAULTS = {
     'reconstructions': '1',
     'algorithm_sequence': '"3*(20*ER+180*HIO)+20*ER"',       # cohere's default, 620 iterations
 }
+
+
+# crop around the Bragg peak written into config_prep by --init_settings: the Eiger frame is 1028 x 1062 pixels
+# (or a quarter of it), far larger than the diffraction of one crystal
+DEFAULT_MAX_CROP = '[128, 128]'
+# intensity threshold estimated per scan: background median + BACKGROUND_SIGMAS * sqrt(median), at least
+# MIN_THRESHOLD (cohere's own floor). cohere's auto threshold formula was tuned for 34-ID-C and gives about 2 counts
+# for 34-ID-E data, far below the ~11 counts per voxel background of 5 s exposures.
+BACKGROUND_SIGMAS = 5
+MIN_THRESHOLD = 2.0
 
 
 def find_scans(data_dir, sample=None):
@@ -101,6 +113,37 @@ def set_param(filedata, key, value):
     if pattern.search(filedata):
         return pattern.sub(lambda m: line, filedata, count=1)
     return filedata.rstrip('\n') + '\n' + line + '\n'
+
+
+def scan_folder(data_dir, scan):
+    """Folder of the given scan number (the trailing number of the folder name), or None."""
+    for name in sorted(os.listdir(data_dir)):
+        m = SCAN_DIR_RE.match(name)
+        if m is not None and int(m.group('scan')) == int(scan) and os.path.isdir(os.path.join(data_dir, name)):
+            return os.path.join(data_dir, name)
+    return None
+
+
+def estimate_background(scan_dir, every=8):
+    """
+    Median counts per pixel in every 'every'-th frame of a scan, gap and bad pixels (-1) excluded.
+    The Bragg peak covers a tiny part of the frames, so the median is the background level.
+    """
+    import numpy as np
+    import h5py
+    files = sorted(f for f in glob.glob(os.path.join(scan_dir, '*.h5')) if not os.path.basename(f).startswith('.'))
+    values = []
+    for fn in files[::every]:
+        with h5py.File(fn, 'r') as f:
+            frame = f['entry1/data/data'][()]
+        values.append(frame[frame >= 0].ravel())
+    if len(values) == 0:
+        return None
+    return float(np.median(np.concatenate(values)))
+
+
+def suggested_threshold(background):
+    return round(max(MIN_THRESHOLD, background + BACKGROUND_SIGMAS * math.sqrt(max(background, 0.0))), 1)
 
 
 def read_config(path):
@@ -158,13 +201,18 @@ def init_settings(settings_dir, data_dir, detector=DEFAULT_DETECTOR, darkfield=N
     with open(os.path.join(settings_dir, 'config_disp'), 'w') as f:
         f.write(disp)
 
-    # config_prep and config_data: cohere-ui's defaults
+    # config_prep and config_data: cohere-ui's defaults, with a crop around the Bragg peak
     created = ['config_instr', 'config_rec', 'config_disp']
     cohere_templ = template_dir()
     if cohere_templ is not None:
         for name in ('config_prep', 'config_data'):
             copy(os.path.join(cohere_templ, name), os.path.join(settings_dir, name))
             created.append(name)
+        with open(os.path.join(settings_dir, 'config_prep'), 'r') as f:
+            prep = f.read()
+        prep = set_param(prep, 'max_crop', DEFAULT_MAX_CROP)
+        with open(os.path.join(settings_dir, 'config_prep'), 'w') as f:
+            f.write(prep)
     else:
         print('cohere-ui cohere-defaults templates not found; config_prep and config_data not created '
               '(copy them from cohere-ui/cohere-defaults into the settings folder)')
@@ -305,6 +353,26 @@ def create_experiment(working_dir, settings_dir, scan=None, experiment_id=None, 
     disp = set_param(disp, 'results_dir', f'"{experiment_dir}/results_phasing"')
     with open(os.path.join(confdir, 'config_disp'), 'w') as f:
         f.write(disp)
+
+    # intensity threshold from the scan's own background, unless the settings choose one explicitly
+    data_file = os.path.join(confdir, 'config_data')
+    first_dir = scan_folder(data_dir, scan.split(',')[0].split('-')[0])
+    if os.path.isfile(data_file) and first_dir is not None:
+        background = estimate_background(first_dir)
+        data_conf = read_config(data_file)
+        if background is not None and data_conf.get('auto_intensity_threshold', False):
+            threshold = suggested_threshold(background)
+            with open(data_file, 'r') as f:
+                data_text = f.read()
+            data_text = set_param(data_text, 'auto_intensity_threshold', 'False')
+            data_text = set_param(data_text, 'intensity_threshold', str(threshold))
+            with open(data_file, 'w') as f:
+                f.write(data_text)
+            print(f'config_data: background {background:g} counts per pixel in scan {os.path.basename(first_dir)}; '
+                  f'intensity_threshold set to {threshold} (instead of cohere\'s auto threshold)')
+        elif background is not None:
+            print(f'config_data: intensity_threshold {data_conf.get("intensity_threshold")} from the settings '
+                  f'(background {background:g} counts per pixel, suggested {suggested_threshold(background)})')
 
     rec = read_config(os.path.join(confdir, 'config_rec'))
     n = rec.get('reconstructions')
