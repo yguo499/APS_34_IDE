@@ -1,6 +1,6 @@
 // config_disp template for aps_34ide, taken from cohere-ui's cohere-defaults (cohere-ui 5fe3fb57).
-// experiment_setup fills in results_dir, and complex_mode, Bragg_displacement, compute_strain only when the
-// optional display options are given. All other settings keep cohere's default values; edit them as needed.
+// experiment_setup sets results_dir for each experiment. All other settings keep cohere's default values;
+// edit them as needed (e.g. Bragg_displacement = "Q" and compute_strain = True for displacement and strain).
 
 results_dir = "ANLDIR/results_phasing"
                            // Optional, defaults to <experiment_dir>/results_phasing. A directory that has a tree,

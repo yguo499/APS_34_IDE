@@ -1,28 +1,32 @@
 """
-Creates a cohere experiment for APS 34-ID-E (aps_34ide) data.
+Creates cohere experiments for APS 34-ID-E (aps_34ide) data from a settings folder.
 
-Command line (entry point to add to pyproject [project.scripts]):
-    aps_34ide_setup = "cohere_beamlines.aps_34ide.experiment_setup:main"
+Workflow (entry point that can be added to pyproject [project.scripts]:
+    aps_34ide_setup = "cohere_beamlines.aps_34ide.experiment_setup:main"):
 
-    aps_34ide_setup <working_dir> <data_dir> [--scan N] [--experiment_id ID]
-                    [--detector NAME] [--darkfield FILE]
-                    [--det_R RX RY RZ] [--det_P PX PY PZ]
-                    --processing {cp,torch,np,auto} [--device IDS] --reconstructions N --algorithm SEQ
-                    [--complex_mode {AmpPhase,ReIm}] [--displacement {Q,none}] [--strain {yes,no}]
+1. Once per beamtime, create a settings folder of config files:
 
-The reconstruction (config_rec) choices are required on purpose, so that every experiment states them explicitly.
-The display (config_disp) options are optional; without them the template's (cohere's default) values are kept.
+       python -m cohere_beamlines.aps_34ide.experiment_setup --init_settings SETTINGS_DIR --data_dir DATA_DIR
+              [--detector NAME] [--darkfield FILE] [--det_R RX RY RZ] [--det_P PX PY PZ]
+
+   It holds config_instr, config_rec, config_disp, config_prep and config_data. The reconstruction choices in
+   config_rec (processing, device, reconstructions, algorithm_sequence) are written as "CHOOSE: ..." placeholders:
+   they must be edited before any experiment can be created.
+
+2. Edit the files in SETTINGS_DIR.
+
+3. For each scan, create an experiment:
+
+       python -m cohere_beamlines.aps_34ide.experiment_setup WORKING_DIR --settings SETTINGS_DIR --scan SCAN
+              [--experiment_id ID] [--separate_scans] [--overwrite]
+
+   The settings are checked first; the experiment gets a new conf/config and copies of the settings files.
 
 Differences from aps_34idc/experiment_setup.py:
-  * the metadata driver is data_dir (scan folders <sample>_<scan> with one .h5 per frame),
-    not a SPEC file, so there is no SPEC #D date and no AD<det>_<specbase> data dir guess;
-  * there is no darkfield/whitefield lookup by date; a darkfield/mask file is used only
-    when given, otherwise the line stays commented out in config_instr;
-  * experiment_id, scan and beamline are written into conf/config (the 34idc version
-    copies the template, which keeps beamline = "aps_34idc" and experiment_id
-    "cohere-defaults", and always creates <working_dir>/cohere-defaults_1);
-  * the detector geometry (LaueGo calibration det_R, det_P), which is not in the .h5 files,
-    is taken from the template or can be given on the command line.
+  * the metadata driver is data_dir (scan folders <sample>_<scan> with one .h5 per frame), not a SPEC file;
+  * there is no darkfield/whitefield lookup by date;
+  * the configuration lives in a settings folder that is reused for every experiment;
+  * the detector geometry (LaueGo calibration det_R, det_P), which is not in the .h5 files, is in config_instr.
 """
 
 import os
@@ -35,6 +39,18 @@ BEAMLINE = 'aps_34ide'
 # must equal the .name of the EIGER2 CdTe 1M class in aps_34ide/detectors.py
 DEFAULT_DETECTOR = '34ideEiger2'
 SCAN_DIR_RE = re.compile(r'^(?P<sample>.*)_(?P<scan>\d+)$')
+
+SETTINGS_FILES = ('config_instr', 'config_rec', 'config_disp', 'config_prep', 'config_data')
+REQUIRED_SETTINGS_FILES = ('config_instr', 'config_rec', 'config_disp')
+PLACEHOLDER = 'CHOOSE'
+PROCESSING_CHOICES = ('cp', 'torch', 'np', 'auto')
+ALGORITHMS = ('ER', 'HIO', 'RAAR', 'SF')
+REC_PLACEHOLDERS = {
+    'processing': '"CHOOSE: cp (GPU, cupy), torch (GPU, torch), np (CPU, numpy) or auto"',
+    'device': '"CHOOSE: GPU ids as a list, e.g. [0] or [0, 1], or \'all\'; delete this line for np"',
+    'reconstructions': '"CHOOSE: number of reconstructions, e.g. 1 or 5"',
+    'algorithm_sequence': '"CHOOSE: iteration sequence, e.g. 3*(20*ER+180*HIO)+20*ER"',
+}
 
 
 def find_scans(data_dir, sample=None):
@@ -60,6 +76,12 @@ def template_dir():
     return d if os.path.isdir(d) else None
 
 
+def beamline_template_dir():
+    """This package's configuration templates."""
+    import cohere_beamlines
+    return os.path.join(Path(cohere_beamlines.__file__).parents[0], BEAMLINE, 'configuration')
+
+
 def converter_version():
     """cohere-ui's current config-format version (5 at the time of writing), or 5 if cohere-ui is not installed."""
     try:
@@ -81,65 +103,155 @@ def set_param(filedata, key, value):
     return filedata.rstrip('\n') + '\n' + line + '\n'
 
 
-PROCESSING_CHOICES = ('cp', 'torch', 'np', 'auto')
-COMPLEX_MODES = ('AmpPhase', 'ReIm')
-ALGORITHMS = ('ER', 'HIO', 'RAAR', 'SF')
+def read_config(path):
+    """Reads a cohere config file with cohere's own reader."""
+    import cohere_core.utilities as ut
+    return ut.read_config(path)
 
 
-def check_choices(processing, device, reconstructions, algorithm, complex_mode=None, displacement=None, strain=None):
+def is_placeholder(value):
+    return isinstance(value, str) and value.strip().startswith(PLACEHOLDER)
+
+
+# ----------------------------------------------------------------------------------------------- settings folder
+
+def init_settings(settings_dir, data_dir, detector=DEFAULT_DETECTOR, darkfield=None, overrides=None):
     """
-    Checks the reconstruction (config_rec) choices the user must make, and the optional display (config_disp)
-    choices (None = keep the template value). Returns a list of problems; empty if all choices are valid.
+    Creates a settings folder with config_instr, config_rec, config_disp, config_prep and config_data.
+    The reconstruction choices in config_rec are written as "CHOOSE: ..." placeholders that the user must edit.
+    An existing, non-empty folder is not touched.
     """
-    problems = []
-    if processing not in PROCESSING_CHOICES:
-        problems.append(f'processing must be one of {PROCESSING_CHOICES}, got {processing!r}')
-    elif processing != 'np' and device is None:
-        problems.append(f'device (GPU ids, e.g. "0" or "0,1", or "all") is needed for processing {processing!r}')
-    if device is not None and device != 'all' and (not isinstance(device, list) or len(device) == 0
-                                                   or not all(isinstance(d, int) and d >= 0 for d in device)):
-        problems.append(f'device must be "all" or a list of GPU ids, got {device!r}')
-    if not isinstance(reconstructions, int) or isinstance(reconstructions, bool) or reconstructions < 1:
-        problems.append(f'reconstructions must be a positive integer, got {reconstructions!r}')
-    if not isinstance(algorithm, str) or not any(a in algorithm for a in ALGORITHMS) or '"' in algorithm:
-        problems.append(f'algorithm must be a cohere algorithm sequence such as "3*(20*ER+180*HIO)+20*ER", '
-                        f'got {algorithm!r}')
-    if complex_mode is not None and complex_mode not in COMPLEX_MODES:
-        problems.append(f'complex_mode must be one of {COMPLEX_MODES}, got {complex_mode!r}')
-    if displacement not in ('Q', None):
-        problems.append(f'displacement must be "Q" or None, got {displacement!r}')
-    if strain not in (True, False, None):
-        problems.append(f'strain must be True, False or None, got {strain!r}')
-    elif strain and displacement is None:
-        problems.append('strain needs displacement "Q"')
-    return problems
-
-
-def setup(working_dir, data_dir, *, processing, device, reconstructions, algorithm, complex_mode=None,
-          displacement=None, strain=None, scan=None, experiment_id=None, detector=DEFAULT_DETECTOR,
-          darkfield=None, overrides=None):
-    """
-    Creates the experiment directory with conf/config, config_instr, config_rec and config_disp
-    (and config_prep, config_data when cohere-ui's default templates are found).
-
-    The reconstruction choices have no defaults on purpose: the user must choose them.
-    processing: 'cp', 'torch', 'np' or 'auto'; device: list of GPU ids or 'all' (None only for 'np');
-    reconstructions: number of reconstructions; algorithm: cohere algorithm sequence.
-    Optional display choices (None keeps the template value): complex_mode: 'AmpPhase' or 'ReIm';
-    displacement: 'Q' (or None: not added); strain: True or False (True needs displacement 'Q').
-    """
-    problems = check_choices(processing, device, reconstructions, algorithm, complex_mode, displacement, strain)
-    if len(problems) > 0:
-        raise ValueError('invalid reconstruction/display choices:\n  ' + '\n  '.join(problems))
-    working_dir = os.path.abspath(working_dir).replace(os.sep, '/')
-    data_dir = os.path.abspath(data_dir).replace(os.sep, '/')
+    settings_dir = os.path.abspath(os.path.expanduser(settings_dir))
+    data_dir = os.path.abspath(os.path.expanduser(data_dir)).replace(os.sep, '/')
+    if os.path.isdir(settings_dir) and len(os.listdir(settings_dir)) > 0:
+        raise ValueError(f'{settings_dir} already exists and is not empty; edit its files, or choose a new folder')
     if not os.path.isdir(data_dir):
         raise ValueError(f'data_dir {data_dir} does not exist')
     if darkfield is not None and not os.path.isfile(darkfield):
         raise ValueError(f'darkfield file {darkfield} does not exist')
-    if scan is not None:
-        # cohere-ui names experiment directories without spaces in the scan
-        scan = str(scan).replace(' ', '')
+    os.makedirs(settings_dir, exist_ok=True)
+    templ = beamline_template_dir()
+
+    # config_instr: data folder, detector, calibration
+    with open(os.path.join(templ, 'config_instr'), 'r') as f:
+        instr = f.read()
+    instr = instr.replace('__DATA_DIR__', data_dir)
+    instr = instr.replace('__DETECTOR__', detector)
+    if darkfield:
+        instr = instr.replace('__DARKFIELD__', os.path.abspath(darkfield).replace(os.sep, '/'))
+    else:
+        instr = instr.replace('darkfield_filename = "__DARKFIELD__"', '//darkfield_filename = ""')
+    for key, value in (overrides or {}).items():
+        if value is not None:
+            instr = set_param(instr, key, value)
+    with open(os.path.join(settings_dir, 'config_instr'), 'w') as f:
+        f.write(instr)
+
+    # config_rec: the choices the user must make become placeholders
+    with open(os.path.join(templ, 'config_rec'), 'r') as f:
+        rec = f.read()
+    for key, value in REC_PLACEHOLDERS.items():
+        rec = set_param(rec, key, value)
+    with open(os.path.join(settings_dir, 'config_rec'), 'w') as f:
+        f.write(rec)
+
+    # config_disp: results_dir is set for each experiment when it is created
+    with open(os.path.join(templ, 'config_disp'), 'r') as f:
+        disp = f.read()
+    disp = re.sub(r'^results_dir[ \t]*=.*$', lambda m: '//results_dir = "set automatically for each experiment"',
+                  disp, count=1, flags=re.MULTILINE)
+    with open(os.path.join(settings_dir, 'config_disp'), 'w') as f:
+        f.write(disp)
+
+    # config_prep and config_data: cohere-ui's defaults
+    created = ['config_instr', 'config_rec', 'config_disp']
+    cohere_templ = template_dir()
+    if cohere_templ is not None:
+        for name in ('config_prep', 'config_data'):
+            copy(os.path.join(cohere_templ, name), os.path.join(settings_dir, name))
+            created.append(name)
+    else:
+        print('cohere-ui cohere-defaults templates not found; config_prep and config_data not created '
+              '(copy them from cohere-ui/cohere-defaults into the settings folder)')
+    return settings_dir, created
+
+
+def check_settings(settings_dir):
+    """
+    Checks a settings folder. Returns a list of problems; empty if experiments can be created from it.
+    """
+    problems = []
+    for name in REQUIRED_SETTINGS_FILES:
+        if not os.path.isfile(os.path.join(settings_dir, name)):
+            problems.append(f'{name} is missing in {settings_dir}')
+    if len(problems) > 0:
+        return problems
+
+    try:
+        rec = read_config(os.path.join(settings_dir, 'config_rec'))
+    except Exception as e:
+        return [f'config_rec cannot be read: {e}']
+    processing = rec.get('processing', None)
+    if processing not in PROCESSING_CHOICES:
+        problems.append(f'config_rec: processing must be one of {PROCESSING_CHOICES}, got {processing!r}')
+    device = rec.get('device', None)
+    if processing == 'np':
+        if is_placeholder(device):
+            problems.append('config_rec: delete or comment out the device line (not used with processing "np")')
+    else:
+        if device is None or is_placeholder(device):
+            problems.append('config_rec: device must be set, e.g. [0] or "all" (delete the line only for processing "np")')
+        elif device != 'all' and not (isinstance(device, (list, dict)) and len(device) > 0):
+            problems.append(f'config_rec: device must be a list of GPU ids or "all", got {device!r}')
+    reconstructions = rec.get('reconstructions', None)
+    if not isinstance(reconstructions, int) or isinstance(reconstructions, bool) or reconstructions < 1:
+        problems.append(f'config_rec: reconstructions must be a positive integer, got {reconstructions!r}')
+    algorithm = rec.get('algorithm_sequence', None)
+    if not isinstance(algorithm, str) or is_placeholder(algorithm) or not any(a in algorithm for a in ALGORITHMS):
+        problems.append(f'config_rec: algorithm_sequence must be a cohere sequence such as '
+                        f'"3*(20*ER+180*HIO)+20*ER", got {algorithm!r}')
+
+    try:
+        instr = read_config(os.path.join(settings_dir, 'config_instr'))
+    except Exception as e:
+        return problems + [f'config_instr cannot be read: {e}']
+    data_dir = instr.get('data_dir', None)
+    if not isinstance(data_dir, str) or not os.path.isdir(data_dir):
+        problems.append(f'config_instr: data_dir {data_dir!r} does not exist')
+    for key in ('det_R', 'det_P'):
+        value = instr.get(key, None)
+        if not (isinstance(value, list) and len(value) == 3 and
+                all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)):
+            problems.append(f'config_instr: {key} must be a list of 3 numbers (LaueGo calibration), got {value!r}')
+    darkfield = instr.get('darkfield_filename', None)
+    if darkfield and not os.path.isfile(darkfield):
+        problems.append(f'config_instr: darkfield_filename {darkfield} does not exist')
+
+    try:
+        disp = read_config(os.path.join(settings_dir, 'config_disp'))
+    except Exception as e:
+        return problems + [f'config_disp cannot be read: {e}']
+    if disp.get('compute_strain', False) and disp.get('Bragg_displacement', None) is None:
+        problems.append('config_disp: compute_strain needs Bragg_displacement (e.g. "Q")')
+    return problems
+
+
+# ----------------------------------------------------------------------------------------------- experiments
+
+def create_experiment(working_dir, settings_dir, scan=None, experiment_id=None, separate_scans=False,
+                      overwrite=False):
+    """
+    Creates <working_dir>/<experiment_id>_<scan>/conf with a new config and copies of the settings files.
+    Returns the experiment directory.
+    """
+    working_dir = os.path.abspath(os.path.expanduser(working_dir)).replace(os.sep, '/')
+    settings_dir = os.path.abspath(os.path.expanduser(settings_dir))
+    if not os.path.isdir(settings_dir):
+        raise ValueError(f'settings folder {settings_dir} does not exist; create it with --init_settings')
+    problems = check_settings(settings_dir)
+    if len(problems) > 0:
+        raise ValueError(f'fix the settings in {settings_dir} first:\n  ' + '\n  '.join(problems))
+    data_dir = read_config(os.path.join(settings_dir, 'config_instr'))['data_dir']
 
     scans = find_scans(data_dir)
     if scan is None:
@@ -149,21 +261,28 @@ def setup(working_dir, data_dir, *, processing, device, reconstructions, algorit
         scan = str(scan_no)
         print(f'scan not given, using first scan found: {scan}')
     else:
-        first = int(str(scan).replace(' ', '').split(',')[0].split('-')[0])
+        # cohere-ui names experiment directories without spaces in the scan
+        scan = str(scan).replace(' ', '')
+        first = int(scan.split(',')[0].split('-')[0])
         sample = next((s for s, n in scans if n == first), None)
         if sample is None:
             print(f'Warning: no folder for scan {first} in {data_dir}')
+    if sample and len([s for s, _ in scans if s != sample]) > 0:
+        print(f'Warning: {data_dir} also holds folders of other samples; scan ranges are matched by '
+              f'scan number only and folders are visited in name order')
     if experiment_id is None:
         experiment_id = sample if sample else 'exp'
 
-    experiment_dir = os.path.join(working_dir, f'{experiment_id}_{scan}')
+    experiment_dir = os.path.join(working_dir, f'{experiment_id}_{scan}').replace(os.sep, '/')
     confdir = os.path.join(experiment_dir, 'conf')
+    if os.path.isdir(confdir) and len(os.listdir(confdir)) > 0 and not overwrite:
+        raise ValueError(f'{experiment_dir} already exists; use --overwrite to replace its configuration')
     os.makedirs(confdir, exist_ok=True)
 
     # main config
-    templ_confdir = template_dir()
-    if templ_confdir is not None:
-        with open(os.path.join(templ_confdir, 'config'), 'r') as f:
+    cohere_templ = template_dir()
+    if cohere_templ is not None:
+        with open(os.path.join(cohere_templ, 'config'), 'r') as f:
             config = f.read()
         config = config.replace('ANLDIR', working_dir)
     else:
@@ -172,124 +291,83 @@ def setup(working_dir, data_dir, *, processing, device, reconstructions, algorit
     config = set_param(config, 'experiment_id', f'"{experiment_id}"')
     config = set_param(config, 'scan', f'"{scan}"')
     config = set_param(config, 'beamline', f'"{BEAMLINE}"')
+    if separate_scans:
+        config = set_param(config, 'separate_scans', 'True')
     # cohere-ui's config-format stamp: without it (or with an older number) cohere-ui rewrites the configs as if
     # they were in an old format, e.g. moving config_prep 'roi' to config_instr. Use cohere-ui's own number.
     config = set_param(config, 'converter_ver', str(converter_version()))
     with open(os.path.join(confdir, 'config'), 'w') as f:
         f.write(config)
 
-    # config_instr from this beamline's template
-    import cohere_beamlines
-    templ_instr = os.path.join(Path(cohere_beamlines.__file__).parents[0], BEAMLINE,
-                               'configuration', 'config_instr')
-    with open(templ_instr, 'r') as f:
-        instr = f.read()
-    instr = instr.replace('__DATA_DIR__', data_dir)
-    instr = instr.replace('__DETECTOR__', detector)
-    if darkfield:
-        instr = instr.replace('__DARKFIELD__', os.path.abspath(darkfield).replace(os.sep, '/'))
-    else:
-        instr = instr.replace('darkfield_filename = "__DARKFIELD__"', '//darkfield_filename = ""')
-    if sample and len([s for s, _ in scans if s != sample]) > 0:
-        print(f'Warning: {data_dir} also holds folders of other samples; scan ranges are matched by '
-              f'scan number only and folders are visited in name order')
-    for key, value in (overrides or {}).items():
-        if value is not None:
-            instr = set_param(instr, key, value)
-    with open(os.path.join(confdir, 'config_instr'), 'w') as f:
-        f.write(instr)
-
-    # config_rec and config_disp from this beamline's templates, with the user's choices
-    templ_beamline = os.path.join(Path(cohere_beamlines.__file__).parents[0], BEAMLINE, 'configuration')
-    with open(os.path.join(templ_beamline, 'config_rec'), 'r') as f:
-        rec = f.read()
-    rec = set_param(rec, 'processing', f'"{processing}"')
-    if device is not None:
-        rec = set_param(rec, 'device', '"all"' if device == 'all' else str(list(device)))
-    else:
-        # numpy runs on the CPU: comment out the template's GPU list so it does not look like a choice
-        rec = re.sub(r'^device[ \t]*=.*$', lambda m: '//' + m.group(0), rec, count=1, flags=re.MULTILINE)
-    rec = set_param(rec, 'reconstructions', str(reconstructions))
-    rec = set_param(rec, 'algorithm_sequence', f'"{algorithm}"')
-    with open(os.path.join(confdir, 'config_rec'), 'w') as f:
-        f.write(rec)
-
-    with open(os.path.join(templ_beamline, 'config_disp'), 'r') as f:
+    # copies of the settings, so the experiment records exactly what it was created with
+    for name in SETTINGS_FILES:
+        src = os.path.join(settings_dir, name)
+        if os.path.isfile(src):
+            copy(src, os.path.join(confdir, name))
+        elif name not in REQUIRED_SETTINGS_FILES:
+            print(f'{name} not in the settings folder; the experiment will not have it')
+    with open(os.path.join(confdir, 'config_disp'), 'r') as f:
         disp = f.read()
-    disp = disp.replace('ANLDIR', experiment_dir.replace(os.sep, '/'))
-    if complex_mode is not None:
-        disp = set_param(disp, 'complex_mode', f'"{complex_mode}"')
-    if displacement is not None:
-        disp = set_param(disp, 'Bragg_displacement', f'"{displacement}"')
-    if strain is not None:
-        disp = set_param(disp, 'compute_strain', 'True' if strain else 'False')
+    disp = set_param(disp, 'results_dir', f'"{experiment_dir}/results_phasing"')
     with open(os.path.join(confdir, 'config_disp'), 'w') as f:
         f.write(disp)
-
-    # config_prep and config_data copied from cohere-ui templates when available
-    if templ_confdir is not None:
-        for name in ('config_prep', 'config_data'):
-            copy(os.path.join(templ_confdir, name), os.path.join(confdir, name))
-    else:
-        print('cohere-ui cohere-defaults templates not found; config_prep and config_data not created '
-              '(create them in the cohere GUI or copy them from cohere-ui/src/cohere-defaults)')
 
     return experiment_dir
 
 
 def main():
-    parser = argparse.ArgumentParser(description='create cohere experiment for APS 34-ID-E data')
-    parser.add_argument("working_dir", help="directory where the experiment is created")
-    parser.add_argument("data_dir", help="directory with <sample>_<scan> folders of .h5 frames")
-    parser.add_argument("--scan", help="scan, scan range or list, e.g. 12 or 12-14; default: first scan found")
-    parser.add_argument("--experiment_id", help="experiment id; default: sample prefix of the scan folder")
-    parser.add_argument("--detector", default=DEFAULT_DETECTOR, help="detector name")
-    parser.add_argument("--darkfield", help="optional darkfield/mask file")
-    parser.add_argument("--det_R", type=float, nargs=3, metavar=('RX', 'RY', 'RZ'),
-                        help="LaueGo detector rotation vector (radians); default: value in the template")
-    parser.add_argument("--det_P", type=float, nargs=3, metavar=('PX', 'PY', 'PZ'),
-                        help="LaueGo detector translation (mm); default: value in the template")
+    parser = argparse.ArgumentParser(
+        description='create cohere experiments for APS 34-ID-E data from a settings folder',
+        epilog='1) once: --init_settings SETTINGS_DIR --data_dir DATA_DIR;  2) edit the files in SETTINGS_DIR;  '
+               '3) per scan: WORKING_DIR --settings SETTINGS_DIR --scan SCAN')
+    parser.add_argument("working_dir", nargs='?', help="directory where the experiment is created")
 
-    rec = parser.add_argument_group('reconstruction choices (config_rec), required')
-    rec.add_argument("--processing", required=True, choices=PROCESSING_CHOICES,
-                     help="library: cp (GPU, cupy), torch (GPU, torch), np (CPU, numpy), auto (best available)")
-    rec.add_argument("--device", help='GPU ids, e.g. "0" or "0,1", or "all"; required unless --processing np')
-    rec.add_argument("--reconstructions", required=True, type=int, help="number of reconstructions to run, e.g. 5")
-    rec.add_argument("--algorithm", required=True,
-                     help='iteration sequence, e.g. "3*(20*ER+180*HIO)+20*ER" (quote it)')
+    init = parser.add_argument_group('create a settings folder (once per beamtime)')
+    init.add_argument("--init_settings", metavar='SETTINGS_DIR', help="settings folder to create")
+    init.add_argument("--data_dir", help="directory with <sample>_<scan> folders of .h5 frames")
+    init.add_argument("--detector", default=DEFAULT_DETECTOR, help="detector name")
+    init.add_argument("--darkfield", help="optional darkfield file")
+    init.add_argument("--det_R", type=float, nargs=3, metavar=('RX', 'RY', 'RZ'),
+                      help="LaueGo detector rotation vector (radians); default: value in the template")
+    init.add_argument("--det_P", type=float, nargs=3, metavar=('PX', 'PY', 'PZ'),
+                      help="LaueGo detector translation (mm); default: value in the template")
 
-    disp = parser.add_argument_group('display choices (config_disp), optional; default: the template value')
-    disp.add_argument("--complex_mode", choices=COMPLEX_MODES,
-                      help="arrays saved in the .vts: AmpPhase (amplitude, phase) or ReIm (real, imaginary); "
-                           "default: AmpPhase")
-    disp.add_argument("--displacement", choices=('Q', 'none'),
-                      help="Q: add the displacement field, projected on the measured Bragg peak Q; "
-                           "none: do not (default)")
-    disp.add_argument("--strain", choices=('yes', 'no'),
-                      help="yes: add the strain (needs --displacement Q); default: no")
+    exp = parser.add_argument_group('create an experiment from a settings folder')
+    exp.add_argument("--settings", metavar='SETTINGS_DIR', help="settings folder to use")
+    exp.add_argument("--scan", help="scan, scan range or list, e.g. 279781 or 279781-279785; "
+                                    "default: the first scan folder found")
+    exp.add_argument("--experiment_id", help="experiment id; default: sample prefix of the scan folder")
+    exp.add_argument("--separate_scans", action='store_true', help="process every scan of --scan on its own")
+    exp.add_argument("--overwrite", action='store_true', help="replace the configuration of an existing experiment")
     args = parser.parse_args()
 
-    device = None
-    if args.device is not None:
-        if args.device.strip() == 'all':
-            device = 'all'
-        else:
-            try:
-                device = [int(d) for d in args.device.replace(' ', '').split(',')]
-            except ValueError:
-                parser.error(f'--device must be "all" or comma separated GPU ids, got {args.device!r}')
-    choices = dict(processing=args.processing, device=device, reconstructions=args.reconstructions,
-                   algorithm=args.algorithm, complex_mode=args.complex_mode,
-                   displacement='Q' if args.displacement == 'Q' else None,
-                   strain=None if args.strain is None else args.strain == 'yes')
-    problems = check_choices(**choices)
-    if len(problems) > 0:
-        parser.error('; '.join(problems))
+    if args.init_settings is not None:
+        if args.settings is not None or args.working_dir is not None:
+            parser.error('--init_settings creates a settings folder; do not combine it with WORKING_DIR or --settings')
+        if args.data_dir is None:
+            parser.error('--init_settings needs --data_dir')
+        overrides = {k: (None if getattr(args, k) is None else str([float(v) for v in getattr(args, k)]))
+                     for k in ('det_R', 'det_P')}
+        try:
+            settings_dir, created = init_settings(args.init_settings, args.data_dir, detector=args.detector,
+                                                  darkfield=args.darkfield, overrides=overrides)
+        except ValueError as e:
+            parser.error(str(e))
+        print(f'settings folder created: {settings_dir} ({", ".join(created)})')
+        print('next: edit config_rec (replace the CHOOSE placeholders) and check the other files, then create an '
+              'experiment with:\n  python -m cohere_beamlines.aps_34ide.experiment_setup WORKING_DIR --settings '
+              f'{settings_dir} --scan SCAN')
+        return
 
-    overrides = {k: (None if getattr(args, k) is None else str([float(v) for v in getattr(args, k)]))
-                 for k in ('det_R', 'det_P')}
-    exp_dir = setup(args.working_dir, args.data_dir, scan=args.scan, experiment_id=args.experiment_id,
-                    detector=args.detector, darkfield=args.darkfield, overrides=overrides, **choices)
+    if args.settings is None or args.working_dir is None:
+        parser.error('give WORKING_DIR and --settings SETTINGS_DIR to create an experiment, '
+                     'or --init_settings SETTINGS_DIR --data_dir DATA_DIR to create a settings folder')
+    try:
+        exp_dir = create_experiment(args.working_dir, args.settings, scan=args.scan,
+                                    experiment_id=args.experiment_id, separate_scans=args.separate_scans,
+                                    overwrite=args.overwrite)
+    except ValueError as e:
+        parser.error(str(e))
     print(f'experiment created in {exp_dir}')
 
 

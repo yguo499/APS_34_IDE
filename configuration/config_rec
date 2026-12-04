@@ -1,6 +1,7 @@
 // config_rec template for aps_34ide, taken from cohere-ui's cohere-defaults (cohere-ui 5fe3fb57).
-// experiment_setup fills in the settings the user must choose: processing, device, reconstructions,
-// algorithm_sequence. All other settings below keep cohere's default values; edit them as needed.
+// In a settings folder made by experiment_setup --init_settings, processing, device, reconstructions and
+// algorithm_sequence are "CHOOSE: ..." placeholders that must be replaced before experiments can be created.
+// All other settings below keep cohere's default values; edit them as needed.
 
 // This file contains all configurable parameters that are applied during reconstruction.
 // There are general parameters that apply to the main thread of reconstruction and additional parameters applicable

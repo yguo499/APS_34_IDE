@@ -138,8 +138,8 @@ python -c "import cohere_beamlines.aps_34ide.instrument as i; print(i.Instrument
 python -m cohere_beamlines.aps_34ide.experiment_setup -h
 ```
 
-The help text should show a section "reconstruction choices (config_rec), required". For a GPU setup, this should
-print the number of GPUs (at least 1):
+The help text should show the sections "create a settings folder (once per beamtime)" and "create an experiment
+from a settings folder". For a GPU setup, this should print the number of GPUs (at least 1):
 
 ```bash
 python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount())"
@@ -176,69 +176,98 @@ GPU with your group's account); the login node is fine for creating experiments 
 
 ## 3. Quick start
 
-### Step 1: create the experiment
+The configuration lives in a **settings folder**: one set of config files that you edit once per beamtime and reuse
+for every scan. Each experiment is created from it, and only the scan number changes.
 
-The reconstruction choices are **required**: every experiment must state them explicitly. The display choices
-are optional (see [Choosing the reconstruction and display settings](#choosing-the-reconstruction-and-display-settings)).
+```
+~/cohere_src/settings/        settings folder (created in Step 1, edited in Step 2)
+├── config_instr              data_dir, detector calibration det_R / det_P
+├── config_rec                reconstruction: GPU/CPU, device, reconstructions, algorithm, support, ...
+├── config_disp               postprocessing: crop, displacement / strain, ...
+├── config_prep               beamline preprocessing: max_crop, min_frames, exclude_scans, ...
+└── config_data               standard preprocessing: thresholds, binning, aliens, ...
 
-```bash
-python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work /path/to/data --scan 279781 --processing cp --device 0 --reconstructions 5 --algorithm "3*(20*ER+180*HIO)+20*ER"
+~/cohere_work/AuSTO1_279781/  one experiment per scan (created in Step 3)
+└── conf/                     config + copies of the settings files
 ```
 
-With the optional display choices, e.g. to also get the displacement and strain fields:
+Any folders work; these are the ones used in the examples.
+
+### Step 1: create the settings folder (once per beamtime)
 
 ```bash
-python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work /path/to/data --scan 279781 --processing cp --device 0 --reconstructions 5 --algorithm "3*(20*ER+180*HIO)+20*ER" --displacement Q --strain yes
+python -m cohere_beamlines.aps_34ide.experiment_setup --init_settings ~/cohere_src/settings --data_dir /path/to/data
 ```
 
-This creates `~/cohere_work/AuSTO1_279781/conf/` with:
-* `config`: `working_dir`, `experiment_id`, `scan`, `beamline = "aps_34ide"` (plus cohere-ui's internal
-  `converter_ver` stamp, see the note in [section 4](#4-configuration-reference));
-* `config_instr`: `data_dir`, `detector` and the detector calibration `det_R`, `det_P` from the template;
-* `config_rec`, `config_disp`: from this package's templates, with your choices filled in and all other
-  settings at cohere's default values (`config_disp` keeps all template values unless display options are given);
-* `config_prep`, `config_data`: copied from cohere-ui's defaults when a cohere-ui source checkout is found;
-  otherwise create them with the GUI or copy them from `cohere-ui/src/cohere-defaults`.
+This writes the five files from this package's templates and cohere's defaults:
+* `config_instr`: `data_dir` filled in, detector `34ideEiger2`, and the detector calibration `det_R`, `det_P` from the
+  template (or give `--det_R RX RY RZ --det_P PX PY PZ`; `--darkfield FILE` for an optional bad-pixel frame);
+* `config_rec`: the four reconstruction choices are written as `"CHOOSE: ..."` placeholders (Step 2);
+* `config_disp`: cohere's defaults; `results_dir` is set for each experiment automatically;
+* `config_prep`, `config_data`: cohere-ui's defaults (copied when cohere-ui is installed from source; otherwise copy
+  them from `cohere-ui/cohere-defaults`).
 
-If a required choice is missing or invalid, nothing is created and the command lists what to fix.
+An existing, non-empty settings folder is never overwritten.
 
-General options:
+### Step 2: edit the settings (once, in any text editor)
 
-| Option | Meaning |
+| File | What to set |
 |---|---|
-| `--scan` | a scan (`279781`), a range (`279781-279785`) or a list (`279781,279790`). Default: the first scan folder found |
-| `--experiment_id` | name of the experiment folder before `_<scan>`. Default: the sample prefix of the scan folder |
-| `--darkfield FILE` | optional extra bad-pixel file (see [section 4](#4-configuration-reference)) |
-| `--det_R RX RY RZ`, `--det_P PX PY PZ` | a different detector calibration than the one in the template |
+| `config_rec` | **required**: replace the four `CHOOSE` placeholders, see the table below. Optional: support, twin, genetic algorithm, ... ([section 4](#confconfig_rec-reconstruction-read-by-cohere_reconstruction)) |
+| `config_instr` | check that `det_R` and `det_P` are this beamtime's calibration ([section 6](#6-the-detector-calibration-det_r-det_p)) |
+| `config_prep` | recommended: `max_crop = [200, 200]` (crop around the peak), `min_frames = 61` (skip aborted scans), `exclude_scans` |
+| `config_disp` | optional: `Bragg_displacement = "Q"`, `compute_strain = True`, `unwrap = True` for displacement and strain |
+| `config_data` | optional: cohere's data cleaning (intensity threshold, binning, alien removal, ...) |
 
-#### Choosing the reconstruction and display settings
+The required reconstruction choices in `config_rec`:
 
-Required options (written into `config_rec`) and optional display options (written into `config_disp`; without
-them the template values are kept):
+| Key | Choices |
+|---|---|
+| `processing` | `"cp"` (GPU with cupy), `"torch"` (GPU with torch), `"np"` (CPU with numpy, slow), `"auto"` (best available: cupy, then torch, then numpy) |
+| `device` | GPU ids, e.g. `[0]` or `[0, 1]`, or `"all"`. With `"np"` delete or comment out the line |
+| `reconstructions` | number of independent reconstructions from random starts, e.g. `1` to test, `5`-`20` to compare or average |
+| `algorithm_sequence` | iteration sequence: `*` repeats, `+` appends; `ER`, `HIO`, `RAAR`, `SF` (and `ERpc`, `HIOpc` with partial coherence). cohere's default is `"3*(20*ER+180*HIO)+20*ER"` (620 iterations) |
 
-| Option | Written to | Choices |
-|---|---|---|
-| `--processing` | `config_rec`: `processing` | `cp` (GPU with cupy), `torch` (GPU with torch), `np` (CPU with numpy, slow), `auto` (best available: cupy, then torch, then numpy) |
-| `--device` | `config_rec`: `device` | GPU ids: `0`, `0,1`, or `all`. Required unless `--processing np` |
-| `--reconstructions` | `config_rec`: `reconstructions` | number of independent reconstructions from random starts, e.g. `1` to test, `5`-`20` to compare or average |
-| `--algorithm` | `config_rec`: `algorithm_sequence` | iteration sequence: `*` repeats, `+` appends; `ER`, `HIO`, `RAAR`, `SF` (and `ERpc`, `HIOpc` with partial coherence). `"3*(20*ER+180*HIO)+20*ER"` is cohere's default (620 iterations). Quote it |
-| `--complex_mode` (optional) | `config_disp`: `complex_mode` | arrays saved in the `.vts` image: `AmpPhase` (amplitude, phase; the default) or `ReIm` (real, imaginary) |
-| `--displacement` (optional) | `config_disp`: `Bragg_displacement` | `Q`: add the displacement field, using the measured Bragg peak's Q from the geometry; `none` (the default): no displacement |
-| `--strain` (optional) | `config_disp`: `compute_strain` | `yes`: add the strain (needs `--displacement Q`); `no` (the default) |
+For example:
 
-Everything else in `config_rec` (support / shrink-wrap, twin removal, phase constraints, genetic algorithm, ...)
-and in `config_disp` (output crop, phase unwrapping, resolution, ...) keeps cohere's default value and is documented
-inline in those files. Edit them before running the reconstruction if needed.
+```
+processing = "cp"
+device = [0]
+reconstructions = 5
+algorithm_sequence = "3*(20*ER+180*HIO)+20*ER"
+```
 
-Experiments created in the cohere GUI instead of `experiment_setup` get cohere's own defaults for these files;
-check `config_rec` and `config_disp` in the GUI tabs in that case.
+### Step 3: create the experiments
 
-### Step 2: check `conf/config_instr`
+For one scan:
 
-Make sure `det_R` and `det_P` are the calibration of **this** beamtime (see [section 6](#6-the-detector-calibration-det_r-det_p)).
-Everything else is normally read from the data.
+```bash
+python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work --settings ~/cohere_src/settings --scan 279781
+```
 
-### Step 3: run cohere
+The settings are checked first (no placeholders left, valid reconstruction choices, `det_R`/`det_P` present, `data_dir`
+exists); if anything is wrong, nothing is created and the command lists what to fix. Then
+`~/cohere_work/AuSTO1_279781/conf/` is created with a new `config` (scan, `beamline = "aps_34ide"`) and **copies** of
+the settings files, so each experiment keeps exactly the settings it was created with. Changing the settings folder
+later only affects experiments created afterwards; to change one experiment, edit its own `conf/` files. An
+existing experiment is not replaced unless you add `--overwrite`.
+
+For many scans, one experiment each (so they can run as separate jobs):
+
+```bash
+for s in 279728 279754 279772 279781; do python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work --settings ~/cohere_src/settings --scan $s; done
+```
+
+Or one experiment that processes several scans, each on its own (see `separate_scans` in [section 4](#4-configuration-reference)):
+
+```bash
+python -m cohere_beamlines.aps_34ide.experiment_setup ~/cohere_work --settings ~/cohere_src/settings --scan 279728,279754 --separate_scans
+```
+
+Other options: `--experiment_id ID` (name before `_<scan>`; default: the sample prefix of the scan folder) and no
+`--scan` at all (uses the first scan folder found).
+
+### Step 4: run cohere
 
 Run the four cohere-ui steps on the experiment folder:
 
@@ -265,7 +294,8 @@ cohere_full ~/cohere_work/AuSTO1_279781
 ```
 
 Or open the experiment in the GUI (`cohere_gui`) and run the same steps from its tabs. The Instrument tab shows the
-`aps_34ide` fields; values read from the data are shown in blue, values you set in black.
+`aps_34ide` fields; values read from the data are shown in blue, values you set in black. Experiments created in the
+GUI instead of with `experiment_setup` get cohere's own default configs; check `config_rec` and `config_instr` there.
 
 Only `beamline_preprocess` and `beamline_postprocess` use this module. Reconstruction settings
 (`config_rec`), cropping (`config_prep`) and binning (`config_data`) work as for any cohere beamline.
@@ -274,12 +304,16 @@ Only `beamline_preprocess` and `beamline_postprocess` use this module. Reconstru
 
 ## 4. Configuration reference
 
+Each experiment's `conf/` folder holds `config` (written by `experiment_setup`) and copies of the settings folder's
+files. The tables below apply to both: edit the settings folder for future experiments, or an experiment's own
+`conf/` file for that experiment only.
+
 ### `conf/config` (main)
 | Key | Value for 34-ID-E |
 |---|---|
 | `beamline` | `"aps_34ide"` |
 | `scan` | scan, range or list, e.g. `"279781-279785"` |
-| `separate_scans` | `True` to process every scan on its own. Needed when the scans saved different detector areas |
+| `separate_scans` | `True` to process every scan on its own (`experiment_setup --separate_scans`). Needed when the scans saved different detector areas |
 | `separate_scan_ranges`, `multipeak` | as in cohere; scans inside one range are added together |
 
 Note on `converter_ver`: this is not a setting of this module but cohere-ui's version stamp for the config
@@ -315,14 +349,15 @@ list that mixes integers and decimals.
 Created from this package's template (`configuration/config_rec`, cohere's defaults). Every setting is documented
 inline in the file.
 
-Set by `experiment_setup` from the required options:
+Required (written as `"CHOOSE: ..."` placeholders by `--init_settings`; experiments are only created once they are
+set):
 
-| Key | Option | Meaning |
-|---|---|---|
-| `processing` | `--processing` | library: `"cp"` (GPU, cupy), `"torch"` (GPU, torch), `"np"` (CPU, numpy), `"auto"` (best available) |
-| `device` | `--device` | GPU ids, e.g. `[0]`, `[0, 1]`, or `"all"`; commented out for `"np"` |
-| `reconstructions` | `--reconstructions` | number of independent reconstructions, each from its own random start |
-| `algorithm_sequence` | `--algorithm` | iteration sequence: `*` repeats, `+` appends, brackets group. Algorithms: `ER`, `HIO`, `RAAR`, `SF`; `ERpc`, `HIOpc` use partial coherence (needs the `pc_*` settings) |
+| Key | Meaning |
+|---|---|
+| `processing` | library: `"cp"` (GPU, cupy), `"torch"` (GPU, torch), `"np"` (CPU, numpy), `"auto"` (best available) |
+| `device` | GPU ids, e.g. `[0]`, `[0, 1]`, or `"all"`; delete or comment out for `"np"` |
+| `reconstructions` | number of independent reconstructions, each from its own random start |
+| `algorithm_sequence` | iteration sequence: `*` repeats, `+` appends, brackets group. Algorithms: `ER`, `HIO`, `RAAR`, `SF`; `ERpc`, `HIOpc` use partial coherence (needs the `pc_*` settings) |
 
 Other settings you are most likely to edit (template value in brackets):
 
@@ -347,14 +382,12 @@ Triggers are `[iteration]`, `[start, every]` or `[start, every, stop]`; for exam
 ### `conf/config_disp` (postprocessing, read by `beamline_postprocess`)
 Created from this package's template (`configuration/config_disp`, cohere's defaults).
 
-Set by `experiment_setup` (the display options are optional; without them the template value is kept):
-
-| Key | Option | Meaning |
-|---|---|---|
-| `results_dir` | (automatic) | `<experiment folder>/results_phasing`, where the reconstructions are read from |
-| `complex_mode` | `--complex_mode` | arrays saved in `direct_space_images_*.vts`: `"AmpPhase"` (`imAmp`, `imPh`; template value) or `"ReIm"` (`imRe`, `imImag`) |
-| `Bragg_displacement` | `--displacement Q` | add the displacement field, from the phase projected on the measured Bragg peak Q (d = 2π/\|Q\|); not set in the template, so off by default |
-| `compute_strain` | `--strain` | `True` adds the strain field; needs `Bragg_displacement`; not set in the template, so off by default |
+| Key | Meaning |
+|---|---|
+| `results_dir` | set by `experiment_setup` for each experiment: `<experiment folder>/results_phasing`, where the reconstructions are read from |
+| `complex_mode` (`"AmpPhase"`) | arrays saved in `direct_space_images_*.vts`: `"AmpPhase"` (`imAmp`, `imPh`) or `"ReIm"` (`imRe`, `imImag`) |
+| `Bragg_displacement` (off) | `"Q"` adds the displacement field, from the phase projected on the measured Bragg peak Q (d = 2π/\|Q\|) |
+| `compute_strain` (off) | `True` adds the strain field; needs `Bragg_displacement` |
 
 Other settings (template value in brackets):
 
@@ -480,9 +513,9 @@ Messages printed without stopping:
 | `diffractometers.py` | fixed facts: beam direction, energy motor name `monoE`, where the sample tilt is stored |
 | `instr_schema.py` | fields of the Instrument tab (both GUIs) and their types |
 | `beam_tabs.py` | the Qt GUI Instrument tab, built from `instr_schema.py` |
-| `experiment_setup.py` | creates an experiment folder (section 3) |
+| `experiment_setup.py` | creates the settings folder and the experiments (section 3) |
 | `configuration/config_instr` | template for `conf/config_instr` |
-| `configuration/config_rec`, `configuration/config_disp` | templates for `conf/config_rec` and `conf/config_disp` (cohere's defaults; `experiment_setup` fills in the required choices) |
+| `configuration/config_rec`, `configuration/config_disp` | templates for `config_rec` and `config_disp` (cohere's defaults; `--init_settings` turns the required `config_rec` choices into placeholders) |
 
 Order in which cohere uses it:
 
