@@ -298,6 +298,14 @@ cohere_reconstruction ~/cohere_work/AuSTO1_279781
 beamline_postprocess ~/cohere_work/AuSTO1_279781
 ```
 
+For the last step you can instead run this module's postprocess. It runs `beamline_postprocess` and then adds the
+d-spacing, the reflection {hkl} and the grain size to `visualization_results.xlsx` (see
+[Step 5](#step-5-look-at-the-results)):
+
+```bash
+python -m cohere_beamlines.aps_34ide.postprocess ~/cohere_work/AuSTO1_279781
+```
+
 or all of them at once:
 
 ```bash
@@ -321,6 +329,27 @@ After `beamline_postprocess` the experiment folder holds:
 | `results_viz/direct_space_images_AmpPhase.vts` | the crystal's amplitude and phase on lab axes in nm (with several reconstructions in `results_viz/0/`, ...) |
 | `results_viz/KiKfQ.vtu` | incident and scattered wave vectors and Q |
 | `preprocessed_data/preprocess.xlsx` | position of the intensity maximum and its q-vector (d-spacing) |
+| `visualization_results.xlsx` | one row per reconstruction: Ki, Kf, Q, centre of mass of the image; with this module's postprocess also d, {hkl} and grain size (below) |
+
+**d, {hkl} and grain size** in `visualization_results.xlsx`: run this module's postprocess instead of
+`beamline_postprocess`, or add the columns to an experiment that was already postprocessed with `--table_only`:
+
+```bash
+python -m cohere_beamlines.aps_34ide.postprocess ~/cohere_work/AuSTO1_279781 --table_only
+```
+
+| Column | Meaning |
+|---|---|
+| `d (A)` | d-spacing of the measured Bragg peak, 2π / \|Q\|, at the intensity maximum |
+| `2theta (deg)` | scattering angle |
+| `hkl`, `h2+k2+l2`, `d hkl (A)`, `d - d hkl (%)` | the reflection family of the cubic lattice set in `config_instr` (`lattice`, `lattice_a`) whose d is closest to the measured d, its d from `lattice_a`, and how much the measured d differs. Without the crystal orientation only the family is known (e.g. `{111}`), not the signs or order of h, k, l |
+| `grain volume (nm3)`, `grain diameter (nm)` | volume of the reconstruction's support and the diameter of a sphere with that volume (the support is a little larger than the crystal) |
+| `grain size (nm, amplitude > 0.3)` | extent of the crystal (amplitude above `grain_amp_threshold` of its maximum) along its three principal axes, smallest first |
+| `voxel (nm)` | real-space step of one voxel along x, y and the energy axis; the y and energy steps are far from perpendicular in this geometry |
+
+Settings folders made before this was added have no `lattice`, `lattice_a` and `grain_amp_threshold` in
+`config_instr`; copy the lines from `configuration/config_instr` (otherwise the hkl columns stay empty and the grain
+threshold is 0.3).
 
 **Overview figure**: data at the peak frame, counts per frame vs energy, the reconstructed amplitude in three planes
 and the phase, one row per experiment (details in [section 5](#overview-figure-of-several-experiments)):
@@ -392,6 +421,9 @@ it. If it is missing, cohere-ui treats the experiment as written in an old forma
 | `detector` | no | `"34ideEiger2"` (the only detector defined, used by default) |
 | `darkfield_filename` | no | a beam-off frame of the **full** detector (1028 × 1062 `.tif`); pixels counting more than 1 are set to 0 in every frame (nothing is subtracted). Gap and bad pixels (`-1`) are removed without it. A 0/1 mask file does not work here: its bad pixels have value 1, which is not more than 1 |
 | `det_roi` | no | fallback `[x0, width, y0, height]` of the saved detector area, only for files that do not record it |
+| `lattice` | no | cubic lattice of the crystal: `"fcc"` (default in the template, gold), `"bcc"`, `"sc"` or `"diamond"`; used by the postprocess module for the reflection {hkl} |
+| `lattice_a` | no | lattice constant in Å, `4.0782` (gold) in the template; used for {hkl} and its expected d |
+| `grain_amp_threshold` | no | fraction of the maximum amplitude that counts as crystal for the grain size, `0.3` in the template |
 | `energy`, `scanmot`, `scan_step`, `th` | no | read from the data and shown in the GUI for information; do not set them. Setting them does not change the geometry: it always uses the per-frame energies from the files and their median spacing, and `th` is not used. A `scanmot` other than `"monoE"` makes the geometry stop with an error |
 
 Write the elements of `det_R` and `det_P` as decimal numbers (`194.0`, not `194`): the GUI's type check rejects a
@@ -483,6 +515,7 @@ The module returns data and geometry to cohere-ui, which writes the files:
 | `rsmlab.npy`, `rsmlab.vts` (with `do_RSM`) | q-vector of every voxel (1/nm, lab frame) |
 | after postprocessing: `direct_space_images_*.vts` | the reconstructed crystal on lab axes in nm (open in ParaView) |
 | `KiKfQ.vtu` | incident and scattered wave vectors and Q = kf − ki at the Bragg peak |
+| `visualization_results.xlsx` | Ki, Kf, Q per reconstruction; with this module's postprocess also d, {hkl}, grain volume, diameter and size, voxel size ([Step 5](#step-5-look-at-the-results)) |
 
 The **lab frame** is the LaueGo beam line frame: **Z along the beam (downstream), Y up**.
 
@@ -599,6 +632,7 @@ Messages printed without stopping:
 | `beam_tabs.py` | the Qt GUI Instrument tab, built from `instr_schema.py` |
 | `experiment_setup.py` | creates the settings folder and the experiments (section 3) |
 | `plot_scans.py` | overview figure of several experiments (section 5) |
+| `postprocess.py` | `beamline_postprocess` plus d, {hkl} and grain size in `visualization_results.xlsx` (section 3, Step 5) |
 | `configuration/config_instr` | template for `conf/config_instr` |
 | `configuration/config_rec`, `configuration/config_disp` | templates for `config_rec` and `config_disp` (cohere's defaults; `--init_settings` sets the main `config_rec` choices to working values) |
 

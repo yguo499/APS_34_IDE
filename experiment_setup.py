@@ -268,6 +268,18 @@ def check_settings(settings_dir):
     darkfield = instr.get('darkfield_filename', None)
     if darkfield and not os.path.isfile(darkfield):
         problems.append(f'config_instr: darkfield_filename {darkfield} does not exist')
+    # optional crystal settings used by the postprocess module
+    lattice = instr.get('lattice', None)
+    if lattice is not None and lattice not in ('fcc', 'bcc', 'sc', 'diamond'):
+        problems.append(f'config_instr: lattice must be "fcc", "bcc", "sc" or "diamond", got {lattice!r}')
+    for key, low, high in (('lattice_a', 0.0, None), ('grain_amp_threshold', 0.0, 1.0)):
+        value = instr.get(key, None)
+        if value is None:
+            continue
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value > low and
+                (high is None or value < high)):
+            limits = f'between {low:g} and {high:g}' if high is not None else f'greater than {low:g}'
+            problems.append(f'config_instr: {key} must be a number {limits}, got {value!r}')
 
     try:
         disp = read_config(os.path.join(settings_dir, 'config_disp'))

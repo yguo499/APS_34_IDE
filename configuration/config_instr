@@ -24,6 +24,17 @@ det_P = [-21.057, -28.164, 194.656]
                                             // translation (mm), applied before the rotation;
                                             // det_P[2] is the perpendicular sample-detector distance
 
+// Crystal, used by the postprocess module (python -m cohere_beamlines.aps_34ide.postprocess) to add the reflection
+// {hkl} and the grain size to visualization_results.xlsx. Change them for another material.
+
+lattice = "fcc"
+                                            // cubic lattice type: "fcc", "bcc", "sc" or "diamond"
+lattice_a = 4.0782
+                                            // lattice constant (Angstrom); 4.0782 is gold at room temperature
+grain_amp_threshold = 0.3
+                                            // the crystal is where the amplitude exceeds this fraction of its maximum
+                                            // (used for the grain size along its principal axes)
+
 // The following values are parsed from the .h5 files of each scan and shown in the GUI for information.
 // Do not set them: the geometry always uses the per-frame energies from the files and their median spacing,
 // th is not used, and a scanmot other than "monoE" stops the geometry with an error.

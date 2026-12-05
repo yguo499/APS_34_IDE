@@ -74,6 +74,27 @@ INSTR_FIELDS = {
                            'files that do not record the saved area. Normally read '
                            'per scan from entry1/detector/{startx,sizex,starty,sizey}.',
         },
+        {
+            'key': 'lattice', 'label': 'crystal lattice', 'type': 'choice',
+            'choices': ['fcc', 'bcc', 'sc', 'diamond'],
+            'description': 'Cubic lattice of the crystal, used by the postprocess module to '
+                           'name the reflection {hkl} in visualization_results.xlsx.',
+        },
+        {
+            'key': 'lattice_a', 'label': 'lattice constant', 'unit': 'Angstrom',
+            'type': 'float', 'alt_types': ['int'],
+            'placeholder': 'e.g. 4.0782 (gold)',
+            'description': 'Cubic lattice constant, used by the postprocess module for the '
+                           'reflection {hkl} and its expected d-spacing.',
+        },
+        {
+            'key': 'grain_amp_threshold', 'label': 'grain amplitude threshold',
+            'type': 'float', 'alt_types': ['int'],
+            'placeholder': 'e.g. 0.3',
+            'description': 'The crystal is where the reconstructed amplitude exceeds this '
+                           'fraction of its maximum; used for the grain size in '
+                           'visualization_results.xlsx.',
+        },
     ],
     'spec': [
         {
