@@ -21,6 +21,7 @@ detector geometry is the **LaueGo detector calibration** (`det_R`, `det_P`) inst
 7. [Checks and error messages](#7-checks-and-error-messages)
 8. [Limitations and open items](#8-limitations-and-open-items)
 9. [How it works](#9-how-it-works)
+10. [Tests](#10-tests)
 
 ---
 
@@ -146,6 +147,8 @@ from a settings folder". For a GPU setup, this should print the number of GPUs (
 ```bash
 python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount())"
 ```
+
+To check the module itself, run its tests (section 10).
 
 ### Updating
 
@@ -643,4 +646,24 @@ beamline_preprocess:  create_instr → datainfo4scans (find + check scans) → g
                       → get_pixelQ (PeakQ) → get_RSM (optional)
 standard_preprocess, cohere_reconstruction: work on prep_data.tif only (not this module)
 beamline_postprocess: create_instr → get_geometry → crystal on lab axes in nm
+```
+
+---
+
+## 10. Tests
+
+The tests in `tests/` build small synthetic 34-ID-E scans (one NeXus file per frame, with the entries listed in
+section 1) in a temporary folder, so no beamline data is needed. They cover:
+
+| File | What is checked |
+|---|---|
+| `test_detectors.py` | frame order and ignored files (`.tif` copies, `._` files), scan folders and scan ranges, `min_frames` and `exclude_scans`, reading frames (transpose, `-1` → 0), the per-scan saved detector area, `max_crop`, the darkfield, error messages |
+| `test_geometry.py` | the LaueGo pixel-to-lab mapping against an independent implementation, the Au(111) d-spacing of the crys_001 peak (2.3312 Å), `get_pixelQ`, `get_RSM` and `get_geometry` (reciprocal bases, Q = kf − ki, the energy step along Q, binning, `xtal=True`), the fallback to a readable scan, error messages |
+| `test_instrument.py` | `create_instr`, finding scans, frames of another scan, scans with different saved areas (also for multipeak), metadata and the GUI's metadata call |
+| `test_helpers.py` | `set_param`, the background threshold, `init_settings` (its `config_instr` passes cohere's type check), `{hkl}` indexing and grain size |
+
+Run them in the cohere environment (pytest is needed once: `pip install pytest`):
+
+```bash
+pytest cohere_beamlines/src/cohere_beamlines/aps_34ide/tests
 ```
